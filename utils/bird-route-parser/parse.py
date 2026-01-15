@@ -66,7 +66,8 @@ def show_route(inputfd, outfd) -> None:
     network = None
     line = reader.readline()
     while line:
-        line = line.strip()
+        # Keep leading whitespace: alternate routes have an empty network column.
+        line = line.rstrip()
         m = re.match(route.SUMMARY_RE, line)
         assert m, f"Could not parse SUMMARY_RE on line: [{line}]"
         if m.group(route.SUMMARY_NETWORK_KEY) is not None:
@@ -110,7 +111,7 @@ def create_parser():
         metavar="FILE",
         required=True,
         type=str,
-        help="Output file (JSONL)",
+        help="Output file (JSONL), - for STDOUT",
     )
     cmd = cmdparser.add_mutually_exclusive_group(required=True)
     cmd.add_argument(
@@ -146,7 +147,9 @@ def main():
     else:
         opts.fd = open(opts.infn, "r", encoding="utf8")
 
-    if opts.outfn.endswith(".gz"):
+    if opts.outfn == "-":
+        outfd = sys.stdout
+    elif opts.outfn.endswith(".gz"):
         outfd = gzip.open(opts.outfn, "wt", encoding="utf8")
     else:
         outfd = open(opts.outfn, "wt", encoding="utf8")
@@ -154,7 +157,8 @@ def main():
     opts.parser(opts.fd, outfd)
 
     opts.fd.close()
-    outfd.close()
+    if outfd is not sys.stdout:
+        outfd.close()
 
 
 if __name__ == "__main__":
