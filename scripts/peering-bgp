@@ -49,8 +49,6 @@ load_mux2dev
 minus6=""
 
 if [[ $1 = v6 ]] ; then
-    bird_exec=$bird6_exec
-    birdc_exec=$birdc6_exec
     bird_sock=$bird6_sock
     bird_cfgs=$bird6_cfgs
     bird_cfgfile=$bird6_cfgfile

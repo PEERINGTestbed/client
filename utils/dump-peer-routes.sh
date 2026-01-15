@@ -39,6 +39,6 @@ function parse_table {
 }
 
 get_table "$BIRD4_SOCKET" "$OUTPUT4_PREFIX.table.gz" birdc
-get_table "$BIRD6_SOCKET" "$OUTPUT6_PREFIX.table.gz" birdc6
+get_table "$BIRD6_SOCKET" "$OUTPUT6_PREFIX.table.gz" birdc
 parse_table "$OUTPUT4_PREFIX.table.gz" "$OUTPUT4_PREFIX.json.gz"
 parse_table "$OUTPUT6_PREFIX.table.gz" "$OUTPUT6_PREFIX.json.gz"
