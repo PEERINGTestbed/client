@@ -29,14 +29,14 @@ echo "Using environment at $VIRTUAL_ENV"
 echo "Using uv at $(command -v uv)"
 
 for mux in "${MUXES[@]}" ; do
-    if ! peering bgp status | grep $mux | grep -q Established; then
+    if ! peering bgp status | grep "$mux" | grep -q Established; then
         term "$mux session down"
     fi
     echo "BGP session to $mux is up"
 
     echo "Announcing prefix $PREFIX to $mux"
-    peering prefix announce -R -m $mux $PREFIX
-    peering bgp adv $mux
+    peering prefix announce -R -m "$mux" "$PREFIX"
+    peering bgp adv "$mux"
 done
 
 echo "Waiting 30s for route convergence"
@@ -46,14 +46,14 @@ rm -rf $OUTDIR
 
 echo "Launching measure-catchments"
 unxz --keep --force test-targets.txt.xz
-uv run measure-catchments --prefix $PREFIX --mux ${MUXES[0]} \
+uv run measure-catchments --prefix "$PREFIX" --mux "${MUXES[0]}" \
     --hitlist test-targets.txt \
     --outdir $OUTDIR \
     --pps 5
 rm -f test-targets.txt
 
 echo "Withdrawing $PREFIX"
-peering prefix withdraw $PREFIX
+peering prefix withdraw "$PREFIX"
 
 echo "=== RESULTS ==="
 report_pcap_stats $OUTDIR

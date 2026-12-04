@@ -80,7 +80,7 @@ class TestDataPlane:
     def _cleanup_test_ips(self) -> None:
         ips_to_remove: list[IPv4Interface | IPv6Interface] = [V4IFACE, V6IFACE]
         with IPRoute() as ipr:
-            idxs = ipr.link_lookup(ifname=IFNAME)
+            idxs = list(ipr.link_lookup(ifname=IFNAME))
             if not idxs:
                 return
             lo_idx = idxs[0]

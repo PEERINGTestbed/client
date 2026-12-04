@@ -14,8 +14,7 @@ for prefix in "${PREFIXES[@]}" ; do
       echo "IP $dot1/32 already added to lo"
       continue
     fi
-    sudo ip addr add "$dot1/32" dev lo
-    if [ $? -eq 0 ]; then
+    if sudo ip addr add "$dot1/32" dev lo; then
       echo "Added $dot1/32 to loopback"
     else
       echo "Failed to add $dot1/32"
