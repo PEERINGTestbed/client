@@ -241,7 +241,7 @@ class DataPlane:
 
         family = socket.AF_INET if ip.version == 4 else socket.AF_INET6
         with IPRoute() as ipr:
-            idxs = ipr.link_lookup(ifname=ifname)
+            idxs = list(ipr.link_lookup(ifname=ifname))
             if not idxs:
                 raise RuntimeError(f"Interface {ifname} not found")
             ifindex = idxs[0]
@@ -257,7 +257,7 @@ class DataPlane:
 
         family = socket.AF_INET if ip.version == 4 else socket.AF_INET6
         with IPRoute() as ipr:
-            idxs = ipr.link_lookup(ifname=ifname)
+            idxs = list(ipr.link_lookup(ifname=ifname))
             if not idxs:
                 raise RuntimeError(f"Interface {ifname} not found")
             ifindex = idxs[0]
@@ -270,7 +270,7 @@ class DataPlane:
         """Checks if the given IP interface is assigned to the interface."""
         family = socket.AF_INET if ip.version == 4 else socket.AF_INET6
         with IPRoute() as ipr:
-            idxs = ipr.link_lookup(ifname=ifname)
+            idxs = list(ipr.link_lookup(ifname=ifname))
             if not idxs:
                 raise RuntimeError(f"Interface {ifname} not found")
             ifindex = idxs[0]
@@ -428,16 +428,13 @@ class ControlPlane:
             fpath.write_text(f"route {pfx} unreachable;\n", encoding="utf8")
 
     def _reload_config(self) -> None:
-        for execname, sockpath in [
-            ("birdc", self.config.bird4_sock),
-            ("birdc6", self.config.bird6_sock),
-        ]:
+        for sockpath in [self.config.bird4_sock, self.config.bird6_sock]:
             if not sockpath.exists() or not sockpath.is_socket():
                 logging.debug("%s is not a unix socket, skipping", sockpath)
                 continue
 
             proc = subprocess.Popen(  # noqa: S603
-                [execname, "-s", str(sockpath)],
+                ["birdc", "-s", str(sockpath)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -445,7 +442,7 @@ class ControlPlane:
             stdout, stderr = proc.communicate(b"configure\n")
             r = proc.wait()
             if r != 0:
-                logging.warning("%s reconfigure exited with status %d", execname, r)
+                logging.warning("birdc reconfigure of %s exited with status %d", sockpath, r)
                 logging.warning("%s", stdout)
                 logging.warning("%s", stderr)
                 raise RuntimeError("Reconfiguring BIRD failed")
