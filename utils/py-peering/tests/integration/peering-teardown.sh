@@ -14,8 +14,7 @@ for prefix in "${PREFIXES[@]}" ; do
       echo "IP $dot1/32 not added to lo"
       continue
     fi
-    sudo ip addr del "$dot1/32" dev lo
-    if [ $? -eq 0 ]; then
+    if sudo ip addr del "$dot1/32" dev lo; then
       echo "Removed $dot1/32 from loopback"
     else
       echo "Failed to remove $dot1/32"

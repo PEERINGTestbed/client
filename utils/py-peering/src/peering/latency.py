@@ -83,7 +83,7 @@ def round_callback(
     """Executes scamper instances for latency measurement"""
 
     dataplane = DataPlane(data.basedir)
-    tasks: list[tuple[IPAddress, IPAddress, Mux, int]] = []
+    tasks: list[tuple[IPAddress, IPAddress, Mux, int, str]] = []
     for pfx, upd in pfx2upd.items():
         if not upd.is_unicast():
             logger.error("Announcement for %s is not unicast", pfx)

@@ -10,7 +10,6 @@ from typing import cast
 import pytest
 from pyroute2 import IPRoute  # type: ignore
 
-
 # Pytest imports this module before startup hooks run. Then pytest_cmdline_main
 # executes very early: the first process re-execs itself inside `unshare`, while
 # the child process sees PEERING_TEST_NETNS_ACTIVE and continues normally.

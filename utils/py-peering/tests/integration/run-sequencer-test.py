@@ -15,10 +15,11 @@ import os
 import pathlib
 import sys
 
-from peering import Announcement, Mux, Sequencer, Update
-from peering.catchments import MeasureCatchmentsCallbackData, round_callback as catchment_callback
-from peering.latency import MeasureLatencyCallbackData, round_callback
 import peering
+from peering import Announcement, Mux, Sequencer, Update
+from peering.catchments import MeasureCatchmentsCallbackData
+from peering.catchments import round_callback as catchment_callback
+from peering.latency import MeasureLatencyCallbackData, round_callback
 
 BASEDIR = pathlib.Path(__file__).resolve().parents[4]
 PREFIXES: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
@@ -55,7 +56,7 @@ def main() -> None:
         print("This test requires root (sudo)", file=sys.stderr)
         sys.exit(1)
 
-    OUTDIR = sys.argv[1]
+    OUTDIR = pathlib.Path(sys.argv[1])
     peering.MIN_ROUND_WAIT = 10
 
     logging.basicConfig(

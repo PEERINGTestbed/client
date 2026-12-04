@@ -1,3 +1,6 @@
+# shellcheck shell=bash
+# Sourced by the integration test scripts; run them from this directory.
+
 export PREFIXES=(184.164.224.0/24 184.164.225.0/24)
 
 function term {
