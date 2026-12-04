@@ -44,9 +44,8 @@
       "enum": [
         "all",
         "amsterdam01",
+        "cfuseast1",
         "clemson01",
-        "fabstar",
-        "fabwash",
         "grnet01",
         "isi01",
         "neu01",
