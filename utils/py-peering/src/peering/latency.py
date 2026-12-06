@@ -321,7 +321,8 @@ def main() -> None:
     pfx = ipaddress.ip_network(args.prefix)
     dp = DataPlane(REPO_ROOT)
     gateway = dp.get_openvpn_gateway(args.mux, pfx.version)
-    source = ipaddress.ip_interface((next(pfx.hosts()), 32))
+    hostlen = 32 if pfx.version == 4 else 128
+    source = ipaddress.ip_interface((next(pfx.hosts()), hostlen))
 
     if not DataPlane.is_connected(gateway):
         raise RuntimeError(f"Gateway {gateway} is not reachable on any directly-connected subnet")
