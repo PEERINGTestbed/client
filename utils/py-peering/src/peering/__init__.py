@@ -9,6 +9,8 @@ import pathlib
 import re
 import socket
 import subprocess
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import cached_property, lru_cache
 from ipaddress import (
     IPv4Address,
@@ -18,27 +20,18 @@ from ipaddress import (
     IPv6Interface,
     IPv6Network,
 )
-import time
-from collections.abc import Iterable, Mapping
-from typing import (
-    Any,
-    Callable,
-    Iterator,
-    Literal,
-    Self,
-    TypeAlias,
-    assert_never,
-    overload,
-)
+from typing import Any, Literal, Self, assert_never, overload
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pyroute2 import IPRoute  # pyright: ignore
+
+logger = logging.getLogger(__name__)
 
 BASE_TABLE_NUM = 14000
 MIN_ROUND_WAIT = 300
-IPAddress: TypeAlias = IPv4Address | IPv6Address
-IPInterface: TypeAlias = IPv4Interface | IPv6Interface
-IPNetwork: TypeAlias = IPv4Network | IPv6Network
+type IPAddress = IPv4Address | IPv6Address
+type IPInterface = IPv4Interface | IPv6Interface
+type IPNetwork = IPv4Network | IPv6Network
 
 
 class Mux(enum.StrEnum):
@@ -117,7 +110,7 @@ class Update(BaseModel):
     def is_unicast(self) -> bool:
         return len(self.announce) == 1 and len(self.announce[0].muxes) == 1
 
-    def find_egress_mux(self, egress_priority: list[Mux]) -> Mux:
+    def find_egress_mux(self, egress_priority: Sequence[Mux]) -> Mux:
         """Get the preferred egress mux for the update.
 
         Plain announcements are preferred over annotated announcements, and the
@@ -152,10 +145,10 @@ class DataPlane:
     def __init__(self, basedir: pathlib.Path, base_table_num: int = BASE_TABLE_NUM) -> None:
         target = basedir / "configs/openvpn/amsterdam01.conf"
         if not target.exists():
-            logging.error("DataPlane basedir error; %s does not exist", target)
+            logger.error("DataPlane basedir error; %s does not exist", target)
             raise ValueError(f"{target} does not exist")
-        self.basedir = basedir
-        self.base_table_num = base_table_num
+        self.basedir: pathlib.Path = basedir
+        self.base_table_num: int = base_table_num
 
     @cached_property
     def mux2id(self) -> dict[Mux, int]:
@@ -176,7 +169,7 @@ class DataPlane:
             return self.get_openvpn_gateway_v4(mux, peerid)
         if version == 6:
             return self.get_openvpn_gateway_v6(mux, peerid)
-        assert_never()
+        assert_never(version)
 
     def get_openvpn_gateway_v4(self, mux: Mux, peerid: int = 0) -> IPv4Address:
         muxid = self.mux2id[mux]
@@ -193,7 +186,7 @@ class DataPlane:
     def update_egresses(
         self,
         prefix2update: Mapping[IPNetwork, Update],
-        egress_priority: list[Mux] = [],
+        egress_priority: Sequence[Mux] = (),
     ) -> dict[IPNetwork, Mux]:
         prefixes = set(prefix2update)
         self.unset_egresses(prefixes)
@@ -209,9 +202,9 @@ class DataPlane:
             family = socket.AF_INET6 if pfx.version == 6 else socket.AF_INET
 
             tid = self.get_egress_table(pfx)
-            logging.info("pyroute2: rule add from %s lookup %d", pfx, tid)
+            logger.info("pyroute2: rule add from %s lookup %d", pfx, tid)
             ipr.rule("add", priority=tid, table=tid, src=str(pfx), family=family)
-            logging.info("pyroute2: route add default via %s table %d", gw, tid)
+            logger.info("pyroute2: route add default via %s table %d", gw, tid)
             ipr.route("add", dst="default", gateway=str(gw), table=tid, family=family)
 
             pfx2mux[pfx] = egress_mux
@@ -223,9 +216,9 @@ class DataPlane:
         ipr = IPRoute()
         for pfx in set(prefixes):
             tid = self.get_egress_table(pfx)
-            logging.info("pyroute2: flush route table %d", tid)
+            logger.info("pyroute2: flush route table %d", tid)
             ipr.flush_routes(table=tid)
-            logging.info("pyroute2: rule del prio %d", tid)
+            logger.info("pyroute2: rule del prio %d", tid)
             ipr.flush_rules(priority=tid)
         ipr.close()
 
@@ -234,55 +227,50 @@ class DataPlane:
         return self.base_table_num + prefix2id(prefix)
 
     @staticmethod
-    def assign_ip(ip: IPInterface, ifname: str = "lo") -> None:
-        """Assigns the given IP address to the interface if not already assigned."""
-        if DataPlane.is_assigned(ip, ifname):
-            return
+    def _ifindex(ipr: IPRoute, ifname: str) -> int:
+        idxs = list(ipr.link_lookup(ifname=ifname))
+        if not idxs:
+            raise RuntimeError(f"Interface {ifname} not found")
+        return idxs[0]
 
+    @staticmethod
+    def _set_ip(command: Literal["add", "del"], ip: IPInterface, ifname: str) -> None:
         family = socket.AF_INET if ip.version == 4 else socket.AF_INET6
         with IPRoute() as ipr:
-            idxs = list(ipr.link_lookup(ifname=ifname))
-            if not idxs:
-                raise RuntimeError(f"Interface {ifname} not found")
-            ifindex = idxs[0]
-            prefixlen = ip.network.prefixlen
-            logging.info("assigning %s to interface %s", ip, ifname)
-            ipr.addr("add", index=ifindex, address=str(ip), prefixlen=prefixlen, family=family)
+            ifindex = DataPlane._ifindex(ipr, ifname)
+            logger.info("pyroute2: addr %s %s dev %s", command, ip, ifname)
+            ipr.addr(
+                command,
+                index=ifindex,
+                address=str(ip),
+                prefixlen=ip.network.prefixlen,
+                family=family,
+            )
+
+    @staticmethod
+    def assign_ip(ip: IPInterface, ifname: str = "lo") -> None:
+        """Assigns the given IP address to the interface if not already assigned."""
+        if not DataPlane.is_assigned(ip, ifname):
+            DataPlane._set_ip("add", ip, ifname)
 
     @staticmethod
     def unassign_ip(ip: IPInterface, ifname: str = "lo") -> None:
         """Removes the given IP address from the interface if present."""
-        if not DataPlane.is_assigned(ip, ifname):
-            return
-
-        family = socket.AF_INET if ip.version == 4 else socket.AF_INET6
-        with IPRoute() as ipr:
-            idxs = list(ipr.link_lookup(ifname=ifname))
-            if not idxs:
-                raise RuntimeError(f"Interface {ifname} not found")
-            ifindex = idxs[0]
-            prefixlen = ip.network.prefixlen
-            logging.info("removing %s from interface %s", ip, ifname)
-            ipr.addr("del", index=ifindex, address=str(ip), prefixlen=prefixlen, family=family)
+        if DataPlane.is_assigned(ip, ifname):
+            DataPlane._set_ip("del", ip, ifname)
 
     @staticmethod
     def is_assigned(ip: IPInterface, ifname: str = "lo") -> bool:
         """Checks if the given IP interface is assigned to the interface."""
         family = socket.AF_INET if ip.version == 4 else socket.AF_INET6
         with IPRoute() as ipr:
-            idxs = list(ipr.link_lookup(ifname=ifname))
-            if not idxs:
-                raise RuntimeError(f"Interface {ifname} not found")
-            ifindex = idxs[0]
-            prefixlen = ip.network.prefixlen
-
-            for addr in ipr.get_addr(index=ifindex, family=family):
-                if addr.get("prefixlen") != prefixlen:
-                    continue
-                for attr in addr.get("attrs", []):
-                    if attr[0] in ("IFA_ADDRESS", "IFA_LOCAL") and attr[1] == str(ip.ip):
-                        return True
-            return False
+            ifindex = DataPlane._ifindex(ipr, ifname)
+            return any(
+                attr[0] in ("IFA_ADDRESS", "IFA_LOCAL") and attr[1] == str(ip.ip)
+                for addr in ipr.get_addr(index=ifindex, family=family)
+                if addr.get("prefixlen") == ip.network.prefixlen
+                for attr in addr.get("attrs", [])
+            )
 
     @staticmethod
     def is_connected(gateway: IPAddress) -> bool:
@@ -319,12 +307,22 @@ def prefix2string(prefix: IPNetwork) -> str:
 
 
 class ControlPlane:
+    """Announces and withdraws prefixes through the client's BIRD daemons."""
+
     class Config(BaseModel):
         prefixes: list[IPNetwork]
-        bird_cfg_dir: pathlib.Path
-        bird4_sock: pathlib.Path
-        bird6_sock: pathlib.Path
+        v2cfgdir: dict[int, pathlib.Path]
+        """BIRD configuration directory per IP version (keys 4 and 6)"""
+        v2sock: dict[int, pathlib.Path]
+        """BIRD control socket per IP version (keys 4 and 6)"""
         openvpn_cfg_dir: pathlib.Path
+
+        @field_validator("v2cfgdir", "v2sock")
+        @classmethod
+        def _check_versions(cls, v: dict[int, pathlib.Path]) -> dict[int, pathlib.Path]:
+            if set(v) != {4, 6}:
+                raise ValueError(f"needs exactly the keys 4 and 6, got {sorted(v)}")
+            return v
 
         @classmethod
         def from_basedir(
@@ -334,9 +332,8 @@ class ControlPlane:
         ) -> Self:
             return cls(
                 prefixes=prefixes,
-                bird_cfg_dir=path / "configs/bird",
-                bird4_sock=path / "var/bird.ctl",
-                bird6_sock=path / "var/bird6.ctl",
+                v2cfgdir={4: path / "configs/bird", 6: path / "configs/bird6"},
+                v2sock={4: path / "var/bird.ctl", 6: path / "var/bird6.ctl"},
                 openvpn_cfg_dir=path / "configs/openvpn",
             )
 
@@ -365,9 +362,10 @@ class ControlPlane:
             return [(20473, 6000)] + [(64699, asn) for asn in upstreams]
 
     def __init__(self, config: ControlPlane.Config) -> None:
-        assert config.bird_cfg_dir.exists(), str(config.bird_cfg_dir)
-        assert config.bird4_sock.exists() or config.bird6_sock.exists()
-        self.config = config
+        for cfgdir in config.v2cfgdir.values():
+            assert cfgdir.exists(), str(cfgdir)
+        assert any(sock.exists() for sock in config.v2sock.values())
+        self.config: ControlPlane.Config = config
         self.last_updates: dict[IPNetwork, Update] | None = None
         self._create_routes()
 
@@ -375,31 +373,76 @@ class ControlPlane:
         self,
         prefix2update: dict[IPNetwork, Update],
     ) -> None:
+        """Apply the updates and reload the BIRD daemons involved.
+
+        Raises:
+            ValueError: A prefix is not in config.prefixes (BIRD has no route
+                for it, so it could not be announced). Nothing is changed.
+            RuntimeError: BIRD rejected the new configuration.
+        """
+        known = set(self.config.prefixes)
+        unknown = [str(p) for p in prefix2update if p not in known]
+        if unknown:
+            raise ValueError(f"prefixes not in ControlPlane.Config.prefixes: {unknown}")
+
         self.last_updates = prefix2update
         for prefix, update in prefix2update.items():
             for mux in update.withdraw:
-                self.withdraw(prefix, mux)
+                self._withdraw_prefix(prefix, mux)
             for announcement in update.announce:
                 self._announce(prefix, announcement)
-        self._reload_config()
+        self._reload_config({p.version for p in prefix2update})
 
     def withdraw(
         self,
         prefix: IPNetwork | None = None,
         mux: Mux | Literal["all"] | None = None,
     ) -> None:
-        if prefix is None:
-            if self.last_updates:
-                for pfx in self.last_updates:
-                    self._withdraw_prefix(pfx, mux)
-                self._reload_config()
-            else:
-                m = "withdraw call with no prefixes and no prior announcement"
-                logging.warning(m)
+        if prefix is not None:
+            prefixes = [prefix]
+        elif self.last_updates:
+            prefixes = list(self.last_updates)
+        else:
+            logger.warning("withdraw call with no prefixes and no prior announcement")
             return
 
-        self._withdraw_prefix(prefix, mux)
-        self._reload_config()
+        for pfx in prefixes:
+            self._withdraw_prefix(pfx, mux)
+        self._reload_config({p.version for p in prefixes})
+
+    def bgp_established(self, mux: Mux, version: Literal[4, 6]) -> bool:
+        """Whether the mux's BGP session is established.
+
+        Returns False if that version's BIRD is not running.
+
+        Raises:
+            RuntimeError: birdc failed (e.g., BIRD has no protocol for the mux).
+        """
+        sock = self.config.v2sock[version]
+        if not sock.is_socket():
+            return False
+        proc = subprocess.run(
+            ["birdc", "-s", str(sock), "show", "protocols", str(mux)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            logger.warning(
+                "birdc show protocols %s on %s exited with status %d", mux, sock, proc.returncode
+            )
+            logger.warning("%s", proc.stdout)
+            logger.warning("%s", proc.stderr)
+            msg = (proc.stdout + proc.stderr).strip()
+            raise RuntimeError(f"birdc show protocols {mux} on {sock} failed: {msg}")
+        # Summary line: Name Proto Table State Since Info. BIRD shows Info
+        # "Established" only while the protocol is up. The trailing space in
+        # the prefix keeps vtrmiami from matching a longer name like vtrmiamitest.
+        name = str(mux)
+        return any(
+            line.startswith(f"{name} ") and line.rstrip().endswith("Established")
+            for line in proc.stdout.splitlines()
+        )
 
     def _withdraw_prefix(self, prefix: IPNetwork, mux: Mux | Literal["all"] | None) -> None:
         if mux is None or mux == "all":
@@ -415,37 +458,48 @@ class ControlPlane:
             data = ControlPlane._render_bird_config(prefix, ann)
             config_file.write_text(data, encoding="utf8")
 
+    @staticmethod
+    def _prefix_fn(prefix: IPNetwork) -> str:
+        """File-name form of a prefix, as `peering prefix` writes it."""
+        return str(prefix).replace("/", "-").replace(":", "i")
+
     def _config_file(self, prefix: IPNetwork, mux: Mux) -> pathlib.Path:
-        pfx_str = str(prefix).replace("/", "-").replace(":", "i")
-        fn = f"export_{mux}_{pfx_str}.conf"
-        return self.config.bird_cfg_dir / "prefix-filters" / fn
+        fn = f"export_{mux}_{self._prefix_fn(prefix)}.conf"
+        return self.config.v2cfgdir[prefix.version] / "prefix-filters" / fn
 
     def _create_routes(self) -> None:
-        path = self.config.bird_cfg_dir / "route-announcements"
-        path.mkdir(parents=True, exist_ok=True)
+        for version in (4, 6):
+            (self.config.v2cfgdir[version] / "prefix-filters").mkdir(parents=True, exist_ok=True)
+            (self.config.v2cfgdir[version] / "route-announcements").mkdir(
+                parents=True, exist_ok=True
+            )
         for pfx in self.config.prefixes:
-            fpath = path / str(pfx).replace("/", "-")
+            fpath = self.config.v2cfgdir[pfx.version] / "route-announcements" / self._prefix_fn(pfx)
             fpath.write_text(f"route {pfx} unreachable;\n", encoding="utf8")
 
-    def _reload_config(self) -> None:
-        for sockpath in [self.config.bird4_sock, self.config.bird6_sock]:
-            if not sockpath.exists() or not sockpath.is_socket():
-                logging.debug("%s is not a unix socket, skipping", sockpath)
-                continue
-
-            proc = subprocess.Popen(  # noqa: S603
-                ["birdc", "-s", str(sockpath)],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+    def _reload_config(self, versions: Iterable[int] = (4, 6)) -> None:
+        """Reload the BIRD daemons for `versions`; raise if one is down or rejects it."""
+        for version in sorted(set(versions)):
+            sock = self.config.v2sock[version]
+            if not sock.is_socket():
+                logger.warning(
+                    "%s is not a unix socket, BIRD for IPv%d is not running", sock, version
+                )
+                raise RuntimeError(f"BIRD for IPv{version} is not running ({sock} is not a socket)")
+            proc = subprocess.run(
+                ["birdc", "-s", str(sock), "configure"],
+                check=False,
+                capture_output=True,
+                text=True,
             )
-            stdout, stderr = proc.communicate(b"configure\n")
-            r = proc.wait()
-            if r != 0:
-                logging.warning("birdc reconfigure of %s exited with status %d", sockpath, r)
-                logging.warning("%s", stdout)
-                logging.warning("%s", stderr)
-                raise RuntimeError("Reconfiguring BIRD failed")
+            if proc.returncode != 0:
+                logger.warning(
+                    "birdc reconfigure of %s exited with status %d", sock, proc.returncode
+                )
+                logger.warning("%s", proc.stdout)
+                logger.warning("%s", proc.stderr)
+                msg = (proc.stdout + proc.stderr).strip()
+                raise RuntimeError(f"reconfiguring BIRD for IPv{version} ({sock}) failed: {msg}")
 
     @staticmethod
     def _render_bird_config(prefix: IPNetwork, ann: Announcement) -> str:
@@ -489,12 +543,12 @@ class Sequencer:
         data: CallbackData
 
     def __init__(self, config: Sequencer.Config) -> None:
-        self.config = config
-        self.control_plane = ControlPlane(
+        self.config: Sequencer.Config = config
+        self.control_plane: ControlPlane = ControlPlane(
             ControlPlane.Config.from_basedir(config.basedir, config.prefixes)
         )
-        self.data_plane = DataPlane(config.basedir)
-        logging.info(
+        self.data_plane: DataPlane = DataPlane(config.basedir)
+        logger.info(
             "Sequencer using %d prefixes to issue %d updates",
             len(self.config.prefixes),
             len(self.config.updates),
@@ -504,7 +558,9 @@ class Sequencer:
         self.data_plane.unset_egresses(self.config.prefixes)
         for prefix in self.config.prefixes:
             self.control_plane.withdraw(prefix)
-        logging.info("Waiting %ds for initial withdrawals to converge", self.config.withdraw_duration)
+        logger.info(
+            "Waiting %ds for initial withdrawals to converge", self.config.withdraw_duration
+        )
         time.sleep(self.config.withdraw_duration)
 
         tstamps: dict[str, float] = {}
@@ -520,11 +576,10 @@ class Sequencer:
 
             try:
                 self._run_round(roundidx, pfx2upd, callbacks, tstamps)
-            except Exception as e:
-                logging.exception(e)
+            except Exception:
+                logger.exception("Execution failed on round %d", roundidx)
                 self.data_plane.unset_egresses(self.config.prefixes)
                 self.control_plane.withdraw()
-                logging.fatal("Execution failed on round %d", roundidx)
                 break
 
             roundidx += 1
@@ -536,8 +591,8 @@ class Sequencer:
         callbacks: list[RoundCallback[Any]],
         tstamps: dict[str, float],
     ) -> None:
-        logging.info("#####################################################")
-        logging.info("Starting round %d", roundidx)
+        logger.info("#####################################################")
+        logger.info("Starting round %d", roundidx)
         tstamps["round-start"] = time.time()
 
         tstamps["deploy-pfx2ann"] = time.time()
@@ -574,7 +629,7 @@ class Sequencer:
         pfx2upd: dict[IPNetwork, Update],
         pfx2mux: dict[IPNetwork, Mux],
     ) -> None:
-        logging.debug("Saving announcements.json and egresses.json for %s", round_outdir)
+        logger.debug("Saving announcements.json and egresses.json for %s", round_outdir)
         announcements = {str(pfx): upd.model_dump(mode="json") for pfx, upd in pfx2upd.items()}
         outfd = round_outdir / "announcements.json"
         outfd.write_text(json.dumps(announcements, indent=2), encoding="utf8")
@@ -590,14 +645,14 @@ class Sequencer:
         round_outdir: pathlib.Path,
         tstamps: dict[str, float],
     ) -> None:
-        logging.info("Running callbacks for %s", round_outdir)
+        logger.info("Running callbacks for %s", round_outdir)
         tstamps["callbacks-start"] = time.time()
         for cb in callbacks:
             tstamps[f"cb-{cb.name}-start"] = time.time()
             cb_tstamps = cb.func(pfx2upd, pfx2mux, round_outdir, cb.data)
             tstamps[f"cb-{cb.name}-end"] = time.time()
             duration = tstamps[f"cb-{cb.name}-end"] - tstamps[f"cb-{cb.name}-start"]
-            logging.info("    %s completed in %fs", cb.name, duration)
+            logger.info("    %s completed in %fs", cb.name, duration)
             cb_tstamps = {f"cb-{cb.name}/{k}": v for k, v in cb_tstamps.items()}
             tstamps.update(cb_tstamps)
         tstamps["callbacks-end"] = time.time()
@@ -605,17 +660,17 @@ class Sequencer:
     def _wait_for_round_duration(self, tstamps: dict[str, float]) -> None:
         cb_duration = tstamps["callbacks-end"] - tstamps["callbacks-start"]
         spare_time = self.config.round_duration - cb_duration
-        logging.info("Callbacks completed in %fs (%ds to spare)", cb_duration, spare_time)
+        logger.info("Callbacks completed in %fs (%ds to spare)", cb_duration, spare_time)
         round_wait = max(MIN_ROUND_WAIT, spare_time)
-        logging.info("Sleeping %fs to complete round duration", round_wait)
+        logger.info("Sleeping %fs to complete round duration", round_wait)
         time.sleep(round_wait)
         tstamps["round-end"] = time.time()
 
     def _withdraw_after_round(self, roundidx: int, tstamps: dict[str, float]) -> None:
-        logging.info("Starting withdraw after round %d", roundidx)
+        logger.info("Starting withdraw after round %d", roundidx)
         tstamps["withdraw-start"] = time.time()
         self.control_plane.withdraw()
-        logging.info("Waiting %ds for withdrawals to converge", self.config.withdraw_duration)
+        logger.info("Waiting %ds for withdrawals to converge", self.config.withdraw_duration)
         time.sleep(self.config.withdraw_duration)
         tstamps["withdraw-end"] = time.time()
 
@@ -625,8 +680,8 @@ def build_mux2id(cfgs_dir: pathlib.Path) -> dict[Mux, int]:
     """Builds the mux to ID mapping by reading OpenVPN configuration files.
 
     Raises:
-        RuntimeError: When OpenVPN configurations are not found."""
-
+        RuntimeError: When OpenVPN configurations are not found.
+    """
     if not (cfgs_dir / "amsterdam01.conf").exists():
         cfgs_dir = cfgs_dir / "configs/openvpn"
         if not (cfgs_dir / "amsterdam01.conf").exists():
@@ -639,7 +694,7 @@ def build_mux2id(cfgs_dir: pathlib.Path) -> dict[Mux, int]:
         try:
             mux = Mux(fn.stem)
         except ValueError:
-            logging.warning("OpenVPN config %s does not match a known MuxName", fn)
+            logger.warning("OpenVPN config %s does not match a known MuxName", fn)
             continue
         content = fn.read_text()
         match = dev_re.search(content)

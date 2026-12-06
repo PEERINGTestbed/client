@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 from __future__ import annotations
 
 import argparse
@@ -7,25 +6,13 @@ import logging
 import pathlib
 import subprocess
 import time
-from ipaddress import (
-    IPv4Address,
-    IPv4Interface,
-    IPv4Network,
-    IPv6Address,
-    IPv6Interface,
-    IPv6Network,
-)
 from pathlib import Path
-from typing import TypeAlias
 
 from pydantic import BaseModel, Field, model_validator
 
-from peering import Announcement, DataPlane, Mux, Update, prefix2string
+from peering import Announcement, DataPlane, IPAddress, IPNetwork, Mux, Update, prefix2string
 
-IPNetwork: TypeAlias = IPv4Network | IPv6Network
-IPAddress: TypeAlias = IPv4Address | IPv6Address
-
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(name)s %(message)s")
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 logger = logging.getLogger(__name__)
 
 
@@ -57,7 +44,7 @@ def round_callback(
     """Executes catchment measurements for each announced prefix"""
     tstamps: dict[str, float] = {}
     dataplane = DataPlane(data.basedir)
-    for pfx, upd in pfx2upd.items():
+    for pfx in pfx2upd:
         mux = pfx2egress.get(pfx)
         if mux is None:
             logger.error("No egress mux selected for %s", pfx)
@@ -79,8 +66,7 @@ def round_callback(
         )
         logger.info("Launching catchment measurements for %s", pfx)
         new_ts = launch_prefix_measurement(config)
-        new_ts = {f"catchments-{prefix2string(pfx)}/{k}": v for k, v in new_ts.items()}
-        tstamps.update(new_ts)
+        tstamps.update({f"catchments-{prefix2string(pfx)}/{k}": v for k, v in new_ts.items()})
     return tstamps
 
 
@@ -93,64 +79,44 @@ class PingerConfig(BaseModel):
     pkts_per_sec: int = Field(..., gt=0)
 
 
-def _run_check_log(params: list[str], check: bool, log_errors: bool = True) -> None:
+def _run(*params: str | pathlib.Path) -> None:
+    """Run a command, logging its output and raising if it fails."""
+    cmd = [str(p) for p in params]
+    logger.info("running %s", " ".join(cmd))
     try:
-        logger.info("running %s", " ".join(params))
-        subprocess.run(params, capture_output=True, check=check)  # noqa: S603
+        subprocess.run(cmd, capture_output=True, check=True)
     except subprocess.CalledProcessError as cpe:
-        if log_errors:
-            logger.error("stdout: %s", cpe.stdout)
-            logger.error("stderr: %s", cpe.stderr)
+        logger.error("stdout: %s", cpe.stdout)
+        logger.error("stderr: %s", cpe.stderr)
         raise
 
 
 def launch_prefix_measurement(config: PingerConfig) -> dict[str, float]:
-    MUXES = [str(m) for m in Mux]
-    TCPDUMPCMD = config.tool_dir / "launch-tcpdump.sh"
-    PINGERCMD = config.tool_dir / "launch-pinger.sh"
-    KILLCMD = config.tool_dir / "kill-tcpdump.sh"
-
+    tool_dir = config.tool_dir
+    source = str(config.source)
     tstamps: dict[str, float] = {}
     config.output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        params = [
-            str(TCPDUMPCMD),
+        tstamps["launch-tcpdump"] = time.time()
+        _run(tool_dir / "launch-tcpdump.sh", "-i", source, "-o", config.output_dir, *Mux)
+        tstamps["launch-pinger"] = time.time()
+        _run(
+            tool_dir / "launch-pinger.sh",
             "-i",
-            str(config.source),
-            "-o",
-            str(config.output_dir),
-            *MUXES,
-        ]
-        logger.debug(str(params))
-        tstamps[f"launch-tcpdump"] = time.time()
-        _run_check_log(params, True)
-        logger.debug("launch-tcpdump.sh succeeded for %s", config.source)
-
-        icmpid = config.icmp_id
-        params = [
-            str(PINGERCMD),
-            "-i",
-            str(config.source),
+            source,
             "-t",
-            str(config.targets_fn),
+            config.targets_fn,
             "-I",
-            str(icmpid),
+            str(config.icmp_id),
             "-r",
             str(config.pkts_per_sec),
-        ]
-        logger.debug(str(params))
-        tstamps[f"launch-pinger"] = time.time()
-        _run_check_log(params, True)
-        logger.info("launch-pinger.sh succeeded for %s", config.source)
+        )
     except subprocess.CalledProcessError:
         logger.exception("Error measuring catchments")
     finally:
-        params = [str(KILLCMD), "-f", str(config.output_dir / "pids.txt")]
-        logger.debug(str(params))
-        tstamps[f"kill-tcpdump"] = time.time()
-        _run_check_log(params, True)
-        logger.debug("kill-tcpdump.sh succeeded for %s", config.source)
+        tstamps["kill-tcpdump"] = time.time()
+        _run(tool_dir / "kill-tcpdump.sh", "-f", config.output_dir / "pids.txt")
 
     return tstamps
 
@@ -198,11 +164,12 @@ def main() -> None:
         default=200,
     )
 
-    REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(name)s %(message)s")
     pfx = ipaddress.ip_network(args.prefix)
-    gateway = DataPlane(REPO_ROOT).get_openvpn_gateway(args.mux, pfx.version)
-    source: IPv4Interface | IPv6Interface = ipaddress.ip_interface((next(pfx.hosts()), 32))
+    dp = DataPlane(REPO_ROOT)
+    gateway = dp.get_openvpn_gateway(args.mux, pfx.version)
+    source = ipaddress.ip_interface((next(pfx.hosts()), 32))
     if not DataPlane.is_connected(gateway):
         raise RuntimeError(f"Gateway {gateway} is not reachable on any directly-connected subnet")
 
@@ -211,7 +178,6 @@ def main() -> None:
         DataPlane.assign_ip(source)
         remove_ip = True
 
-    dp = DataPlane(REPO_ROOT)
     dp.update_egresses({pfx: Update(announce=[Announcement(muxes={args.mux})])})
     config = PingerConfig(
         tool_dir=REPO_ROOT / "utils" / "measure-catchments",

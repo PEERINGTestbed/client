@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 from __future__ import annotations
 
 import argparse
@@ -8,23 +7,21 @@ import pathlib
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from ipaddress import (
-    IPv4Address,
-    IPv4Interface,
-    IPv4Network,
-    IPv6Address,
-    IPv6Interface,
-    IPv6Network,
-)
 from pathlib import Path
-from typing import Literal, TypeAlias, get_args
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, model_validator
 
-from peering import Announcement, DataPlane, Mux, Update, prefix2id, prefix2string
-
-IPNetwork: TypeAlias = IPv4Network | IPv6Network
-IPAddress: TypeAlias = IPv4Address | IPv6Address
+from peering import (
+    Announcement,
+    DataPlane,
+    IPAddress,
+    IPNetwork,
+    Mux,
+    Update,
+    prefix2id,
+    prefix2string,
+)
 
 ScamperPingMethod = Literal[
     "ICMP-echo",
@@ -41,7 +38,6 @@ ScamperPingMethod = Literal[
 ]
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: measure-latency %(message)s")
 logger = logging.getLogger(__name__)
 
 
@@ -129,10 +125,8 @@ def round_callback(
         futures = {executor.submit(launch_scamper, config): config for config in configs}
         for future in as_completed(futures):
             config = futures[future]
-            new_ts = {}
             try:
                 new_ts = future.result()
-                new_ts = {f"{k}-{config.pfxid}-{config.mux}": v for k, v in new_ts.items()}
             except Exception:
                 logger.exception(
                     "Scamper run failed for prefix id %d via %s",
@@ -140,7 +134,7 @@ def round_callback(
                     config.mux,
                 )
                 raise
-            tstamps.update(new_ts)
+            tstamps.update({f"{k}-{config.pfxid}-{config.mux}": v for k, v in new_ts.items()})
 
     return tstamps
 
@@ -216,7 +210,9 @@ def launch_scamper(config: ScamperConfig) -> dict[str, float]:
                 "-c",
                 f"ping -P {config.probe_method} -c 60 -F {config.pfxid}",
             ]
-            subprocess.run(gateway_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(
+                gateway_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+            )
             if gateway_outfile.exists():
                 gateway_files.append(gateway_outfile)
             seq += 60
@@ -233,7 +229,7 @@ def launch_scamper(config: ScamperConfig) -> dict[str, float]:
 
         if gateway_files:
             gateway_output = config.output_dir / f"{config.pfxid}-{config.mux}-gw.warts.xz"
-            sc_cmd = ["sc_wartscat", "-o", str(gateway_output)] + [str(f) for f in gateway_files]
+            sc_cmd = ["sc_wartscat", "-o", str(gateway_output), *map(str, gateway_files)]
             subprocess.run(sc_cmd, check=True)
             for f in gateway_files:
                 f.unlink(missing_ok=True)
@@ -242,9 +238,6 @@ def launch_scamper(config: ScamperConfig) -> dict[str, float]:
         else:
             logger.warning("No gateway warts files were generated")
 
-    except FileNotFoundError as fnfe:
-        logger.exception(fnfe)
-        raise
     except KeyboardInterrupt:
         logger.info("Measurement interrupted by user")
         raise
@@ -324,9 +317,11 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(name)s %(message)s")
     pfx = ipaddress.ip_network(args.prefix)
-    gateway = DataPlane(REPO_ROOT).get_openvpn_gateway(args.mux, pfx.version)
-    source: IPv4Interface | IPv6Interface = ipaddress.ip_interface((next(pfx.hosts()), 32))
+    dp = DataPlane(REPO_ROOT)
+    gateway = dp.get_openvpn_gateway(args.mux, pfx.version)
+    source = ipaddress.ip_interface((next(pfx.hosts()), 32))
 
     if not DataPlane.is_connected(gateway):
         raise RuntimeError(f"Gateway {gateway} is not reachable on any directly-connected subnet")
@@ -336,7 +331,6 @@ def main() -> None:
         DataPlane.assign_ip(source)
         remove_ip = True
 
-    dp = DataPlane(REPO_ROOT)
     dp.update_egresses({pfx: Update(announce=[Announcement(muxes={args.mux})])})
     config = ScamperConfig(
         source=source.ip,

@@ -43,22 +43,25 @@ import os
 import pathlib
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
+
 class CustomBuildHook(BuildHookInterface):
     def initialize(self, version, build_data):
         config_dir = os.environ.get("PEERING_OPENVPN_CONFIG_DIR")
         if not config_dir:
-            raise ValueError("PEERING_OPENVPN_CONFIG_DIR environment variable must be set during build")
-        
+            raise ValueError(
+                "PEERING_OPENVPN_CONFIG_DIR environment variable must be set during build"
+            )
+
         config_path = pathlib.Path(config_dir)
         mux_to_id = self._build_mux2id(config_path)
-        
+
         target_file = pathlib.Path(__file__).parent / "peering" / "_mux_data.py"
         with open(target_file, "w") as f:
             f.write("# AUTO-GENERATED DURING BUILD\n")
             f.write(f"MUX_TO_ID = {repr(mux_to_id)}\n")
 
     def _build_mux2id(self, config_dir: pathlib.Path):
-        # Implementation will parse .conf files in config_dir 
+        # Implementation will parse .conf files in config_dir
         # and return a dict mapping mux string to ID
         pass
 ```
@@ -67,6 +70,7 @@ The `DataPlane` class will then import the baked-in mapping, removing its depend
 
 ```python
 from peering._mux_data import MUX_TO_ID
+
 
 class DataPlane:
     def __init__(self, base_table_num: int = 1000) -> None:
@@ -115,10 +119,17 @@ from .utils import get_prio_offset, protocol_to_peerid_asn
 from .controllers.announcement import AnnouncementController
 
 __all__ = [
-    "MuxName", "MUX_SETS", "Vultr", "PeeringCommunities",
-    "Announcement", "Update", "UpdateSet", "ControllerConfig",
-    "get_prio_offset", "protocol_to_peerid_asn",
-    "AnnouncementController"
+    "MuxName",
+    "MUX_SETS",
+    "Vultr",
+    "PeeringCommunities",
+    "Announcement",
+    "Update",
+    "UpdateSet",
+    "ControllerConfig",
+    "get_prio_offset",
+    "protocol_to_peerid_asn",
+    "AnnouncementController",
 ]
 ```
 
