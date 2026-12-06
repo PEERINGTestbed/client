@@ -5,7 +5,7 @@ description = "PEERING Client Python Library and Tooling"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "pydantic>=2",
+    "pydantic>=2.10",
     "pyroute2>=0.9.5",
 ]
 
