@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 BASE_TABLE_NUM = 14000
 MIN_ROUND_WAIT = 300
+"""Lower bound round duration (seconds from deploy)"""
+
 type IPAddress = IPv4Address | IPv6Address
 type IPInterface = IPv4Interface | IPv6Interface
 type IPNetwork = IPv4Network | IPv6Network
@@ -540,9 +542,12 @@ class Sequencer:
         outdir: pathlib.Path
         prefixes: list[IPNetwork]
         round_duration: int
+        """Minimum round duration in seconds, from deploy (MIN_ROUND_WAIT also applies)"""
         withdraw_every_round: bool
         withdraw_duration: int
         updates: list[Update]
+        convergence_wait: int = Field(15 * 60, ge=0)
+        """Seconds between deploying a round and running its callbacks"""
 
     class RoundCallback[CallbackData](BaseModel):
         name: str
@@ -574,26 +579,34 @@ class Sequencer:
         )
         time.sleep(self.config.withdraw_duration)
 
-        tstamps: dict[str, float] = {}
         roundidx = first_round
         updates_iter = itertools.islice(
             self.config.updates, first_round * len(self.config.prefixes), None
         )
 
-        while True:
-            pfx2upd = self._collect_updates(updates_iter)
-            if not pfx2upd:
-                break
+        try:
+            while True:
+                tstamps: dict[str, float] = {}
+                pfx2upd = self._collect_updates(updates_iter)
+                if not pfx2upd:
+                    break
 
-            try:
-                self._run_round(roundidx, pfx2upd, callbacks, tstamps)
-            except Exception:
-                logger.exception("Execution failed on round %d", roundidx)
-                self.data_plane.unset_egresses(self.config.prefixes)
-                self.control_plane.withdraw()
-                break
+                try:
+                    self._run_round(roundidx, pfx2upd, callbacks, tstamps)
+                except BaseException:
+                    logger.error("Round %d failed; withdrawing and stopping", roundidx)
+                    raise
 
-            roundidx += 1
+                roundidx += 1
+        finally:
+            # On any exit, including an error or KeyboardInterrupt in a round:
+            # never leave prefixes announced. Errors propagate to the caller.
+            self._withdraw_all()
+
+    def _withdraw_all(self) -> None:
+        """Withdraw every configured prefix from every mux (one reload per IP version)."""
+        logger.info("Withdrawing %d prefixes from all muxes", len(self.config.prefixes))
+        self.control_plane.deploy({pfx: Update(withdraw=set(Mux)) for pfx in self.config.prefixes})
 
     def _run_round(
         self,
@@ -613,8 +626,10 @@ class Sequencer:
         round_outdir.mkdir(parents=True, exist_ok=True)
         self._save_round_artifacts(round_outdir, pfx2upd)
 
-        self._run_callbacks(callbacks, pfx2upd, pfx2mux, round_outdir, tstamps)
-        self._wait_for_round_duration(tstamps)
+        tstamps["convergence-start"] = time.time()
+        logger.info("Waiting %ds for BGP convergence", self.config.convergence_wait)
+        time.sleep(self.config.convergence_wait)
+        tstamps["convergence-end"] = time.time()
 
         self._run_callbacks(callbacks, pfx2upd, round_outdir, tstamps)
         self._wait_for_round_duration(tstamps)
@@ -664,11 +679,13 @@ class Sequencer:
         tstamps["callbacks-end"] = time.time()
 
     def _wait_for_round_duration(self, tstamps: dict[str, float]) -> None:
-        cb_duration = tstamps["callbacks-end"] - tstamps["callbacks-start"]
-        spare_time = self.config.round_duration - cb_duration
-        logger.info("Callbacks completed in %fs (%ds to spare)", cb_duration, spare_time)
-        round_wait = max(MIN_ROUND_WAIT, spare_time)
-        logger.info("Sleeping %fs to complete round duration", round_wait)
+        """Sleep until at least MIN_ROUND_WAIT since deploy."""
+        min_duration = max(self.config.round_duration, MIN_ROUND_WAIT)
+        elapsed = time.time() - tstamps["deploy-pfx2ann"]
+        round_wait = max(0.0, min_duration - elapsed)
+        logger.info(
+            "Round at %.0fs of its minimum %ds; sleeping %.0fs", elapsed, min_duration, round_wait
+        )
         time.sleep(round_wait)
         tstamps["round-end"] = time.time()
 
