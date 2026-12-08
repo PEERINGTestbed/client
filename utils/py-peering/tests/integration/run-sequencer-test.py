@@ -37,6 +37,7 @@ TARGETS_TXT = pathlib.Path(__file__).resolve().parent / "test-targets.txt"
 
 ROUND_DURATION = 120
 WITHDRAW_DURATION = 15
+CONVERGENCE_WAIT = 60
 
 
 def build_updates() -> list[Update]:
@@ -74,7 +75,7 @@ def main() -> None:
         round_duration=ROUND_DURATION,
         withdraw_every_round=True,
         withdraw_duration=WITHDRAW_DURATION,
-        egress_priority=[],
+        convergence_wait=CONVERGENCE_WAIT,
         updates=updates,
     )
 
