@@ -37,6 +37,8 @@ uv run python latency.py \
 
 The `round_callback` function is designed to be passed to `Sequencer.run()` as a `RoundCallback`. It automatically discovers all eligible prefixes from the current round's BGP updates, distributes the packet-rate budget across them, and launches parallel scamper instances via a `ThreadPoolExecutor`.
 
+Each round, the `Sequencer` deploys the updates, waits `convergence_wait` seconds (default 15 minutes), runs the callbacks, and then waits until the round has lasted at least `MIN_ROUND_WAIT` seconds since the deploy. Callbacks set up their own data plane: `round_callback` picks each prefix's egress mux (`DataPlane.update_egresses` with the callback data's `egress_priority`), saves it to `egresses.json`, and removes the routing rules when it returns.
+
 ### Assumptions
 
 1. PEERING repository layout: this package lives at `<repo-root>/utils/py-peering/`, the latency CLI module lives under `src/peering/`, and the PEERING repository root is four parent directories up from `latency.py`.
