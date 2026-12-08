@@ -21,6 +21,7 @@ from peering import (
     Update,
     prefix2id,
     prefix2string,
+    write_egresses,
 )
 
 ScamperPingMethod = Literal[
@@ -46,6 +47,8 @@ class MeasureLatencyCallbackData(BaseModel):
     """Location of PEERING installation on disk"""
     targets_fn: pathlib.Path
     """File with one target IP address per line"""
+    egress_priority: list[Mux] = Field(default_factory=list[Mux])
+    """Muxes preferred as egress (see Update.find_egress_mux)"""
     max_pps: int = Field(800, lt=4000, gt=0)
     """Max aggregate probing rate across all prefixes"""
     per_pfx_pps: int = Field(200, gt=0)
@@ -72,7 +75,22 @@ class MeasureLatencyCallbackData(BaseModel):
 
 def round_callback(
     pfx2upd: dict[IPNetwork, Update],
+    outputdir: pathlib.Path,
+    data: MeasureLatencyCallbackData,
+) -> dict[str, float]:
+    """Sequencer callback: route each prefix's traffic out its egress mux, then measure."""
+    dataplane = DataPlane(data.basedir)
+    pfx2egress = dataplane.update_egresses(pfx2upd, data.egress_priority)
+    try:
+        write_egresses(outputdir, pfx2egress)
+        return _measure(pfx2egress, pfx2upd, outputdir, data)
+    finally:
+        dataplane.unset_egresses(pfx2upd)
+
+
+def _measure(
     pfx2egress: dict[IPNetwork, Mux],
+    pfx2upd: dict[IPNetwork, Update],
     outputdir: pathlib.Path,
     data: MeasureLatencyCallbackData,
 ) -> dict[str, float]:

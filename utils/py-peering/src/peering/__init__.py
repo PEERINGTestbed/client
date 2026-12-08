@@ -288,6 +288,13 @@ class DataPlane:
             return False
 
 
+def write_egresses(outdir: pathlib.Path, pfx2mux: Mapping[IPNetwork, Mux]) -> None:
+    """Save the egress chosen for each prefix to <outdir>/egresses.json."""
+    egresses = {str(pfx): str(mux) for pfx, mux in pfx2mux.items()}
+    outfd = outdir / "egresses.json"
+    outfd.write_text(json.dumps(egresses, indent=2), encoding="utf8")
+
+
 def prefix2id(prefix: IPNetwork) -> int:
     """Computes an identifier for a prefix based on one of its octets.
 
@@ -518,6 +525,15 @@ class ControlPlane:
 
 
 class Sequencer:
+    """Runs rounds of BGP updates, calling measurement callbacks in each round.
+
+    A round deploys one update per prefix, waits `convergence_wait`, runs the
+    callbacks, then waits until the round has lasted at least `round_duration`
+    seconds since the deploy. Prefixes are withdrawn before the first round and
+    whenever run() exits. An exception in a round stops the run and propagates
+    to the caller after the withdraw. Callbacks set up their own data plane.
+    """
+
     class Config(BaseModel):
         description: str
         basedir: pathlib.Path
@@ -526,7 +542,6 @@ class Sequencer:
         round_duration: int
         withdraw_every_round: bool
         withdraw_duration: int
-        egress_priority: list[Mux]
         updates: list[Update]
 
     class RoundCallback[CallbackData](BaseModel):
@@ -534,7 +549,6 @@ class Sequencer:
         func: Callable[
             [
                 dict[IPNetwork, Update],  # prefix2update
-                dict[IPNetwork, Mux],  # prefix2egress
                 pathlib.Path,  # round_outdir
                 CallbackData,
             ],
@@ -547,7 +561,6 @@ class Sequencer:
         self.control_plane: ControlPlane = ControlPlane(
             ControlPlane.Config.from_basedir(config.basedir, config.prefixes)
         )
-        self.data_plane: DataPlane = DataPlane(config.basedir)
         logger.info(
             "Sequencer using %d prefixes to issue %d updates",
             len(self.config.prefixes),
@@ -555,9 +568,7 @@ class Sequencer:
         )
 
     def run(self, callbacks: list[RoundCallback[Any]], first_round: int = 0) -> None:
-        self.data_plane.unset_egresses(self.config.prefixes)
-        for prefix in self.config.prefixes:
-            self.control_plane.withdraw(prefix)
+        self._withdraw_all()
         logger.info(
             "Waiting %ds for initial withdrawals to converge", self.config.withdraw_duration
         )
@@ -596,17 +607,17 @@ class Sequencer:
         tstamps["round-start"] = time.time()
 
         tstamps["deploy-pfx2ann"] = time.time()
-        pfx2mux = self.data_plane.update_egresses(pfx2upd, self.config.egress_priority)
         self.control_plane.deploy(pfx2upd)
 
         round_outdir = self.config.outdir / f"round{roundidx}"
         round_outdir.mkdir(parents=True, exist_ok=True)
-        self._save_round_artifacts(round_outdir, pfx2upd, pfx2mux)
+        self._save_round_artifacts(round_outdir, pfx2upd)
 
         self._run_callbacks(callbacks, pfx2upd, pfx2mux, round_outdir, tstamps)
         self._wait_for_round_duration(tstamps)
 
-        self.data_plane.unset_egresses(self.config.prefixes)
+        self._run_callbacks(callbacks, pfx2upd, round_outdir, tstamps)
+        self._wait_for_round_duration(tstamps)
 
         if self.config.withdraw_every_round:
             self._withdraw_after_round(roundidx, tstamps)
@@ -627,21 +638,16 @@ class Sequencer:
         self,
         round_outdir: pathlib.Path,
         pfx2upd: dict[IPNetwork, Update],
-        pfx2mux: dict[IPNetwork, Mux],
     ) -> None:
-        logger.debug("Saving announcements.json and egresses.json for %s", round_outdir)
+        logger.debug("Saving announcements.json for %s", round_outdir)
         announcements = {str(pfx): upd.model_dump(mode="json") for pfx, upd in pfx2upd.items()}
         outfd = round_outdir / "announcements.json"
         outfd.write_text(json.dumps(announcements, indent=2), encoding="utf8")
-        egresses = {str(pfx): str(mux) for pfx, mux in pfx2mux.items()}
-        outfd = round_outdir / "egresses.json"
-        outfd.write_text(json.dumps(egresses, indent=2), encoding="utf8")
 
     def _run_callbacks(
         self,
         callbacks: list[RoundCallback[Any]],
         pfx2upd: dict[IPNetwork, Update],
-        pfx2mux: dict[IPNetwork, Mux],
         round_outdir: pathlib.Path,
         tstamps: dict[str, float],
     ) -> None:
@@ -649,7 +655,7 @@ class Sequencer:
         tstamps["callbacks-start"] = time.time()
         for cb in callbacks:
             tstamps[f"cb-{cb.name}-start"] = time.time()
-            cb_tstamps = cb.func(pfx2upd, pfx2mux, round_outdir, cb.data)
+            cb_tstamps = cb.func(pfx2upd, round_outdir, cb.data)
             tstamps[f"cb-{cb.name}-end"] = time.time()
             duration = tstamps[f"cb-{cb.name}-end"] - tstamps[f"cb-{cb.name}-start"]
             logger.info("    %s completed in %fs", cb.name, duration)

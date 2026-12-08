@@ -10,7 +10,16 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
-from peering import Announcement, DataPlane, IPAddress, IPNetwork, Mux, Update, prefix2string
+from peering import (
+    Announcement,
+    DataPlane,
+    IPAddress,
+    IPNetwork,
+    Mux,
+    Update,
+    prefix2string,
+    write_egresses,
+)
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 logger = logging.getLogger(__name__)
@@ -21,6 +30,8 @@ class MeasureCatchmentsCallbackData(BaseModel):
     """Location of PEERING installation on disk"""
     targets_fn: pathlib.Path
     """File with one target IP address per line"""
+    egress_priority: list[Mux] = Field(default_factory=list[Mux])
+    """Muxes preferred as egress (see Update.find_egress_mux)"""
     pkts_per_sec: int = Field(800, lt=4000, gt=0)
     """Probing rate (one prefix at a time)"""
 
@@ -37,7 +48,22 @@ class MeasureCatchmentsCallbackData(BaseModel):
 
 def round_callback(
     pfx2upd: dict[IPNetwork, Update],
+    outputdir: pathlib.Path,
+    data: MeasureCatchmentsCallbackData,
+) -> dict[str, float]:
+    """Sequencer callback: route each prefix's traffic out its egress mux, then measure."""
+    dataplane = DataPlane(data.basedir)
+    pfx2egress = dataplane.update_egresses(pfx2upd, data.egress_priority)
+    try:
+        write_egresses(outputdir, pfx2egress)
+        return _measure(pfx2egress, pfx2upd, outputdir, data)
+    finally:
+        dataplane.unset_egresses(pfx2upd)
+
+
+def _measure(
     pfx2egress: dict[IPNetwork, Mux],
+    pfx2upd: dict[IPNetwork, Update],
     outputdir: pathlib.Path,
     data: MeasureCatchmentsCallbackData,
 ) -> dict[str, float]:
