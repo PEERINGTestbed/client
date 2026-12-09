@@ -65,6 +65,7 @@ class Mux(enum.StrEnum):
     vtrmelbourne = "vtrmelbourne"
     vtrmexico = "vtrmexico"
     vtrmiami = "vtrmiami"
+    vtrmiamitest = "vtrmiamitest"
     vtrmumbai = "vtrmumbai"
     vtrnewjersey = "vtrnewjersey"
     vtrosaka = "vtrosaka"
@@ -94,6 +95,9 @@ class Announcement(BaseModel):
     """List of BGP large communities to attach to announcement"""
     prepend: list[int] = Field(default_factory=list[int], max_length=5)
     """List of ASNs to prepend to AS-path"""
+    metadata: dict[str, Any] = Field(default_factory=dict[str, Any])
+    """Free-form data for the caller (e.g., why the announcement was made).
+    Saved with the announcement but never rendered into BIRD."""
 
     def is_plain(self) -> bool:
         return (
@@ -728,6 +732,7 @@ def build_mux2id(cfgs_dir: pathlib.Path) -> dict[Mux, int]:
     return mux2id
 
 
+
 IXP_TRANSIT_PROVIDERS_V4: dict[Mux, dict[int, list[int]]] = {
     Mux.amsterdam01: {
         # PeerASN: list[sessionIDs]
@@ -759,27 +764,34 @@ IXP_SPECIAL_PEERS_V4: dict[Mux, dict[int, list[int]]] = {
         6777: [27, 29],  # Route Servers
         12859: [60, 61],  # Bit
         8283: [52],  # Coloclue
+        6939: [32],  # Hurricane Electric
     },
     Mux.saopaulo01: {
         26162: [606, 607],  # Route Servers
         263444: [637],  # OpenX
+        6939: [469],  # Hurricane Electric
     },
     Mux.seattle01: {
         33108: [1, 2],  # Route Servers
         3130: [592],  # RGNet
+        6939: [159],  # Hurricane Electric
     },
 }
 
 IXP_TRANSIT_PROVIDERS_V6: dict[Mux, dict[int, list[int]]] = {
+    # HE is a peer, but its IPv6 network reaches the whole IPv6 Internet.
     Mux.amsterdam01: {
         12859: [95, 96],  # Bit
         8283: [94],  # Coloclue
+        6939: [73],  # Hurricane Electric
     },
     Mux.saopaulo01: {
         263444: [638],  # OpenX
+        6939: [468],  # Hurricane Electric
     },
     Mux.seattle01: {
         3130: [593],  # RGNet
+        6939: [160],  # Hurricane Electric
     },
 }
 
@@ -800,14 +812,17 @@ IXP_SPECIAL_PEERS_V6: dict[Mux, dict[int, list[int]]] = {
         6777: [71, 72],  # Route Servers
         12859: [95, 96],  # Bit
         8283: [94],  # Coloclue
+        6939: [73],  # Hurricane Electric
     },
     Mux.saopaulo01: {
         26162: [461, 463],  # Route Servers
         263444: [638],  # OpenX
+        6939: [468],  # Hurricane Electric
     },
     Mux.seattle01: {
         33108: [5, 6],  # Route Servers
         3130: [593],  # RGNet
+        6939: [160],  # Hurricane Electric
     },
 }
 

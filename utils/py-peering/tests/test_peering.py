@@ -14,7 +14,7 @@ from unittest.mock import Mock
 import pytest
 from pyroute2 import IPRoute  # pyright: ignore
 
-from peering import Announcement, DataPlane, Mux, Update, prefix2id
+from peering import Announcement, ControlPlane, DataPlane, Mux, Update, prefix2id
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 IFNAME = "lo"
@@ -35,6 +35,13 @@ class TestModels:
     def test_announcement_is_plain(self) -> None:
         assert Announcement(muxes={Mux.ufmg01}).is_plain()
         assert not Announcement(muxes={Mux.ufmg01}, peer_ids=[1]).is_plain()
+
+    def test_announcement_metadata(self) -> None:
+        ann = Announcement(muxes={Mux.ufmg01}, metadata={"upstream": 6939})
+        assert ann.is_plain()  # metadata does not change what is announced
+        assert "6939" not in ControlPlane._render_bird_config(IPv6Network("2804:269c:3::/48"), ann)
+        update = Update(announce=[ann])
+        assert Update.model_validate_json(update.model_dump_json()).announce[0].metadata == {"upstream": 6939}
 
     def test_update_is_unicast(self) -> None:
         update = Update(announce=[Announcement(muxes={Mux.ufmg01})])
