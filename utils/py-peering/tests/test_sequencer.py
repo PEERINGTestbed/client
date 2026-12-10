@@ -143,3 +143,31 @@ def test_round_failure_withdraws_and_propagates(
         seq.run([Sequencer.RoundCallback(name="cb", func=func, data=None)])
     assert seq.control_plane.calls[-1][0] == "deploy"  # type: ignore[attr-defined]
     assert deploys_withdrawing_all(seq) == 2
+
+
+def test_failed_round_keeps_its_timestamps(tmp_path: Path, clock: FakeClock) -> None:
+    def func(pfx2upd: Any, outdir: Path, data: Any) -> dict[str, float]:
+        raise RuntimeError("boom")
+
+    seq = make(tmp_path, convergence_wait=0)
+    with pytest.raises(RuntimeError):
+        seq.run([Sequencer.RoundCallback(name="cb", func=func, data=None)])
+    ts = json.loads((tmp_path / "out/round0/timestamps.json").read_text())
+    assert "convergence-end" in ts and "round-end" not in ts
+
+
+def test_failed_initial_withdrawal_is_retried(tmp_path: Path, clock: FakeClock) -> None:
+    seq = make(tmp_path)
+    deploy = seq.control_plane.deploy
+    calls = []
+
+    def flaky(pfx2upd: Any) -> None:
+        calls.append(pfx2upd)
+        if len(calls) == 1:
+            raise RuntimeError("BIRD rejected the configuration")
+        deploy(pfx2upd)
+
+    seq.control_plane.deploy = flaky  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        seq.run([callback(clock, 1, [])])
+    assert len(calls) == 2  # the initial withdrawal, then the cleanup one
