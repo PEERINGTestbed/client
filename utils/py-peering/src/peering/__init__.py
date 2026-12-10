@@ -623,26 +623,28 @@ class Sequencer:
         logger.info("Starting round %d", roundidx)
         tstamps["round-start"] = time.time()
 
-        tstamps["deploy-pfx2ann"] = time.time()
-        self.control_plane.deploy(pfx2upd)
-
         round_outdir = self.config.outdir / f"round{roundidx}"
         round_outdir.mkdir(parents=True, exist_ok=True)
-        self._save_round_artifacts(round_outdir, pfx2upd)
 
-        tstamps["convergence-start"] = time.time()
-        logger.info("Waiting %ds for BGP convergence", self.config.convergence_wait)
-        time.sleep(self.config.convergence_wait)
-        tstamps["convergence-end"] = time.time()
+        try:
+            self._save_round_artifacts(round_outdir, pfx2upd)
 
-        self._run_callbacks(callbacks, pfx2upd, round_outdir, tstamps)
-        self._wait_for_round_duration(tstamps)
+            tstamps["deploy-pfx2ann"] = time.time()
+            self.control_plane.deploy(pfx2upd)
 
-        if self.config.withdraw_every_round:
-            self._withdraw_after_round(roundidx, tstamps)
+            tstamps["convergence-start"] = time.time()
+            logger.info("Waiting %ds for BGP convergence", self.config.convergence_wait)
+            time.sleep(self.config.convergence_wait)
+            tstamps["convergence-end"] = time.time()
 
-        outfd = round_outdir / "timestamps.json"
-        outfd.write_text(json.dumps(tstamps, indent=2), encoding="utf8")
+            self._run_callbacks(callbacks, pfx2upd, round_outdir, tstamps)
+            self._wait_for_round_duration(tstamps)
+
+            if self.config.withdraw_every_round:
+                self._withdraw_after_round(roundidx, tstamps)
+        finally:
+            outfd = round_outdir / "timestamps.json"
+            outfd.write_text(json.dumps(tstamps, indent=2), encoding="utf8")
 
     def _collect_updates(self, updates_iter: Iterator[Update]) -> dict[IPNetwork, Update]:
         pfx2upd: dict[IPNetwork, Update] = {}
