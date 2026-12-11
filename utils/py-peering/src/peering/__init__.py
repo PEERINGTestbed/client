@@ -739,7 +739,7 @@ IXP_TRANSIT_PROVIDERS_V4: dict[Mux, dict[int, list[int]]] = {
     Mux.amsterdam01: {
         # PeerASN: list[sessionIDs]
         12859: [60, 61],  # Bit
-        8283: [52],  # Coloclue
+        8283: [52, 641],  # Coloclue
     },
     Mux.saopaulo01: {
         263444: [637],  # OpenX
@@ -765,7 +765,7 @@ IXP_SPECIAL_PEERS_V4: dict[Mux, dict[int, list[int]]] = {
     Mux.amsterdam01: {
         6777: [27, 29],  # Route Servers
         12859: [60, 61],  # Bit
-        8283: [52],  # Coloclue
+        8283: [52, 641],  # Coloclue
         6939: [32],  # Hurricane Electric
     },
     Mux.saopaulo01: {
@@ -781,19 +781,17 @@ IXP_SPECIAL_PEERS_V4: dict[Mux, dict[int, list[int]]] = {
 }
 
 IXP_TRANSIT_PROVIDERS_V6: dict[Mux, dict[int, list[int]]] = {
-    # HE is a peer, but its IPv6 network reaches the whole IPv6 Internet.
+    # HE (in IXP_SPECIAL_PEERS_V6) sends a near-complete IPv6 table but does
+    # not propagate our announcements, so it is a peer, not a provider.
     Mux.amsterdam01: {
         12859: [95, 96],  # Bit
-        8283: [94],  # Coloclue
-        6939: [73],  # Hurricane Electric
+        8283: [94, 642],  # Coloclue
     },
     Mux.saopaulo01: {
         263444: [638],  # OpenX
-        6939: [468],  # Hurricane Electric
     },
     Mux.seattle01: {
         3130: [593],  # RGNet
-        6939: [160],  # Hurricane Electric
     },
 }
 
@@ -813,7 +811,7 @@ IXP_SPECIAL_PEERS_V6: dict[Mux, dict[int, list[int]]] = {
     Mux.amsterdam01: {
         6777: [71, 72],  # Route Servers
         12859: [95, 96],  # Bit
-        8283: [94],  # Coloclue
+        8283: [94, 642],  # Coloclue
         6939: [73],  # Hurricane Electric
     },
     Mux.saopaulo01: {
