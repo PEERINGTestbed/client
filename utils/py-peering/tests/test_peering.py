@@ -199,3 +199,46 @@ class TestDataPlane:
 
         assert self._get_rules_with_priority(table, family) == []
         assert self._get_default_routes(table, family) == []
+
+
+class TestReloadConfig:
+    """ControlPlane._reload_config reloads every version before reporting failures."""
+
+    @staticmethod
+    def _control_plane(
+        monkeypatch: pytest.MonkeyPatch, v2running: dict[int, bool], v2returncode: dict[int, int]
+    ) -> tuple[ControlPlane, list[int]]:
+        v2sock = {v: Mock(is_socket=Mock(return_value=running), __str__=Mock(return_value=f"bird{v}.ctl"))
+                  for v, running in v2running.items()}
+        sock2version = {f"bird{v}.ctl": v for v in v2running}
+        reloaded: list[int] = []
+
+        def fake_run(cmd: list[str], **kwargs: Any) -> Mock:
+            version = sock2version[cmd[2]]
+            reloaded.append(version)
+            return Mock(returncode=v2returncode[version], stdout="out", stderr="err")
+
+        monkeypatch.setattr("peering.subprocess.run", fake_run)
+        cp = object.__new__(ControlPlane)
+        cp.config = Mock(v2sock=v2sock)
+        return cp, reloaded
+
+    def test_all_succeed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cp, reloaded = self._control_plane(monkeypatch, {4: True, 6: True}, {4: 0, 6: 0})
+        cp._reload_config((4, 6))
+        assert reloaded == [4, 6]
+
+    def test_v4_failure_still_reloads_v6(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cp, reloaded = self._control_plane(monkeypatch, {4: True, 6: True}, {4: 1, 6: 0})
+        with pytest.raises(RuntimeError, match="IPv4") as excinfo:
+            cp._reload_config((4, 6))
+        assert reloaded == [4, 6]
+        assert "IPv6" not in str(excinfo.value)
+
+    def test_both_fail(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cp, reloaded = self._control_plane(monkeypatch, {4: False, 6: True}, {4: 0, 6: 1})
+        with pytest.raises(RuntimeError) as excinfo:
+            cp._reload_config((4, 6))
+        assert reloaded == [6]   # BIRD for IPv4 is not running
+        assert "IPv4 is not running" in str(excinfo.value)
+        assert "reconfiguring BIRD for IPv6" in str(excinfo.value)

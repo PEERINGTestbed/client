@@ -391,7 +391,9 @@ class ControlPlane:
         Raises:
             ValueError: A prefix is not in config.prefixes (BIRD has no route
                 for it, so it could not be announced). Nothing is changed.
-            RuntimeError: BIRD rejected the new configuration.
+            RuntimeError: BIRD is not running or rejected the new configuration
+                for at least one IP version; the other versions were still
+                reloaded.
         """
         known = set(self.config.prefixes)
         unknown = [str(p) for p in prefix2update if p not in known]
@@ -491,14 +493,21 @@ class ControlPlane:
             fpath.write_text(f"route {pfx} unreachable;\n", encoding="utf8")
 
     def _reload_config(self, versions: Iterable[int] = (4, 6)) -> None:
-        """Reload the BIRD daemons for `versions`; raise if one is down or rejects it."""
+        """Reload the BIRD daemons for `versions`.
+
+        Every version is reloaded even if another one fails, so a withdrawal
+        reaches every running BIRD. Raises one RuntimeError listing every
+        version whose BIRD is down or rejected the configuration.
+        """
+        failures: list[str] = []
         for version in sorted(set(versions)):
             sock = self.config.v2sock[version]
             if not sock.is_socket():
                 logger.warning(
                     "%s is not a unix socket, BIRD for IPv%d is not running", sock, version
                 )
-                raise RuntimeError(f"BIRD for IPv{version} is not running ({sock} is not a socket)")
+                failures.append(f"BIRD for IPv{version} is not running ({sock} is not a socket)")
+                continue
             proc = subprocess.run(
                 ["birdc", "-s", str(sock), "configure"],
                 check=False,
@@ -512,7 +521,9 @@ class ControlPlane:
                 logger.warning("%s", proc.stdout)
                 logger.warning("%s", proc.stderr)
                 msg = (proc.stdout + proc.stderr).strip()
-                raise RuntimeError(f"reconfiguring BIRD for IPv{version} ({sock}) failed: {msg}")
+                failures.append(f"reconfiguring BIRD for IPv{version} ({sock}) failed: {msg}")
+        if failures:
+            raise RuntimeError("; ".join(failures))
 
     @staticmethod
     def _render_bird_config(prefix: IPNetwork, ann: Announcement) -> str:
@@ -577,18 +588,19 @@ class Sequencer:
         )
 
     def run(self, callbacks: list[RoundCallback[Any]], first_round: int = 0) -> None:
-        self._withdraw_all()
-        logger.info(
-            "Waiting %ds for initial withdrawals to converge", self.config.withdraw_duration
-        )
-        time.sleep(self.config.withdraw_duration)
-
         roundidx = first_round
         updates_iter = itertools.islice(
             self.config.updates, first_round * len(self.config.prefixes), None
         )
 
         try:
+            # Inside the try: a failed or interrupted initial withdrawal is
+            # retried by the cleanup below.
+            self._withdraw_all()
+            logger.info(
+                "Waiting %ds for initial withdrawals to converge", self.config.withdraw_duration
+            )
+            time.sleep(self.config.withdraw_duration)
             while True:
                 tstamps: dict[str, float] = {}
                 pfx2upd = self._collect_updates(updates_iter)
